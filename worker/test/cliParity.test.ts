@@ -139,6 +139,14 @@ describe('CLI parity', () => {
     expect(await alex.run('settlements_pending', { group })).toEqual([]);
     const activity = (await alex.run('activity', { group })).filter((e: any) => e.kind === 'settlement');
     expect(activity).toEqual([expect.objectContaining({id:first.id,paymentStatus:'approved'})]);
+
+    // Reports from the apps retain the reporter’s ledger day across UTC midnight.
+    const id = 'local-date-payment';
+    await handle(req('/v1/settlements', {
+      id, groupID: group, title: 'Payment', kind: 'settlement', paidBy: mayaSeat, currency: 'USD',
+      amount: 100, splitMode: 'exact', splits: [{ memberID: me.id, amount: 100 }], createdAt: '2026-11-20T16:30:00-08:00',
+    }), env, 'pay-alex');
+    expect((await alex.run('expenses_show', { group, expense: id })).date).toBe('2026-11-20');
   });
 
   it('plans a Splitwise import without saving, suggests only unique matches and keeps explicit mappings', async () => {
@@ -233,6 +241,20 @@ describe('CLI parity', () => {
     expect((await handle(req('/v1/groups/' + web + '/delete', { expected: { name: 'Nope' } }), env, 'route-alex')).status).toBe(200);
     const { id: bare } = await alex.run('groups_create', { name: 'Bare', self: 'Alex' });
     expect((await handle(new Request(env.APP_URL + '/v1/groups/' + bare + '/delete', { method: 'POST' }), env, 'route-alex')).status).toBe(200);
+  });
+
+  it('honors direct payments in balances and breakdowns when simplification is off', async () => {
+    const { run } = runner(await authorize('direct-plan'));
+    const { id: group, members } = await run('groups_create', { name: 'Trip', self: 'A', placeholders: ['B','C','D'] });
+    const [a,b,c,d] = members.map((m: {id:string}) => m.id).sort();
+    await run('expenses_add', { group, title: 'Dinner', payer: d, participants: [a], amount: '3.00' });
+    await run('expenses_add', { group, title: 'Taxi', payer: c, participants: [b], amount: '1.00' });
+    expect((await run('balances', { group }))[0].settlements).toHaveLength(2);
+    await run('groups_update', { group, simplify: 'off' });
+    const direct = [{from:a,to:c,amount:100}, {from:a,to:d,amount:200}, {from:b,to:d,amount:100}];
+    for (const command of ['balances', 'groups_breakdown']) {
+      expect((await run(command, { group }))[0].settlements).toEqual(direct);
+    }
   });
 
   it('lets an active nonpayer mark an expense handled and gives the creditor a response', async () => {
