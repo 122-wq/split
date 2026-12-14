@@ -29,7 +29,8 @@ import {
   type Snapshot,
   type PaymentMethod,
 } from "./data";
-import { createDemoState, DEMO_USER } from "./demo";
+import { createDemoState, DEMO_USER, demoPaymentEvents, type DemoPaymentEvent } from "./demo";
+import { paymentRole } from "./settlements";
 import { ConverterScreen } from "./fxui";
 import { canCombineExpense, combinationSuggestions, combinedEntry, type CombinationEvent } from "../../worker/src/combinationMath";
 import { adjustedEntry, confirmed } from "../../worker/src/refundMath";
@@ -115,6 +116,7 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
   const latestImportData = useRef(data);
   useEffect(() => { latestImportData.current = data; }, [data]);
   const combinationsRef = useRef(new Map<string, { originals: Expense[]; groupID: string; events: CombinationEvent[] }>());
+  const paymentHistory = useRef<DemoPaymentEvent[]>([]);
   const handledAmountsRef = useRef(new Map<string, (HandledAmount & {id:string;decision:string|null})[]>());
   const commentsRef = useRef<Record<string, ExpenseComment[]>>(initial.comments);
   const claimEmails = useRef<Record<string, Record<string, string>>>({});
@@ -170,7 +172,8 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
       if (history) {
         const [, groupID, query] = history;
         const filter = new URLSearchParams(query);
-        const actor = data.groups.find(group => group.id === groupID)?.members.find(m => m.userID === DEMO_USER);
+        const group = data.groups.find(group => group.id === groupID);
+        const actor = group?.members.find(m => m.userID === DEMO_USER);
         const sampleExpense = initial.snapshot.entries.find(entry => entry.id === "demo-airbnb-stay");
         const sample = sampleExpense && sampleExpense.groupID === groupID ? [{
           id: "demo-airbnb-added", timestamp: "2026-11-21T00:30:00.000Z", actorName: actor?.name,
@@ -190,7 +193,8 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
               changes: { sources: { before: undo ? sources : null, after: undo ? null : sources } },
             }];
           }));
-        const events = [...sample, ...combined].filter(event => {
+        const payments = group ? demoPaymentEvents(paymentHistory.current, group, actor) : [];
+        const events = [...sample, ...combined, ...payments].filter(event => {
           const time = Date.parse(event.timestamp);
           const day = event.timestamp.slice(0, 10);
           const since = filter.get("since"), until = filter.get("until");
@@ -467,7 +471,7 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
       // Create group
       if (path === "/v1/groups" && body) {
         const b = body as Group;
-        setData((prev) => ({ ...prev, groups: [{ ...b, canDelete: true, members: b.members.map((m) => m.userID === DEMO_USER ? { ...m, paymentMethods: prev.paymentMethods } : m) }, ...prev.groups] }));
+        setData((prev) => ({ ...prev, groups: [{ ...b, canDelete: true, isCreator: true, members: b.members.map((m) => m.userID === DEMO_USER ? { ...m, paymentMethods: prev.paymentMethods } : m) }, ...prev.groups] }));
         return { ok: true } as T;
       }
 
@@ -719,12 +723,14 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
       // Create entry
       const paymentResponse = path.match(/^\/v1\/settlements\/([\w-]+)\/(approve|decline)$/);
       if (paymentResponse) {
-        const [, id, action] = paymentResponse;
+        const id = paymentResponse[1];
+        const action = paymentResponse[2] === "approve" ? "approve" : "decline";
         const entry = data.settlementRequests?.find((payment) => payment.id === id);
-        const me = entry && myMember(entry.groupID);
-        if (!entry || !me || me.removed || entry.splits[0]?.memberID !== me.id) {
-          throw new Error("Only the linked payment recipient can confirm or deny receipt.");
+        const group = data.groups.find(g => g.id === entry?.groupID);
+        if (!entry || !group || !paymentRole(group, entry, DEMO_USER)) {
+          throw new Error("Only the recipient or group creator can approve or reverse a payment.");
         }
+        paymentHistory.current.unshift({ entry, action, timestamp: new Date().toISOString() });
         setData((prev) => ({
           ...prev,
           settlementRequests: prev.settlementRequests?.filter((payment) => payment.id !== id),
@@ -737,8 +743,12 @@ function DemoLedger({ onExit }: { onExit: () => void }) {
 
       if (path === "/v1/settlements" && body) {
         const entry = body as Expense;
+        const reportedAt = new Date().toISOString();
         const payment: Expense = { ...entry, editable: false, paymentStatus: "pending",
-          reportedAt: new Date().toISOString(), reporterMemberID: myMember(entry.groupID)?.id };
+          reportedAt, reporterMemberID: myMember(entry.groupID)?.id };
+        if (!paymentHistory.current.some(row => row.entry.id === entry.id)) {
+          paymentHistory.current.unshift({entry, action:"record", timestamp: reportedAt});
+        }
         setData((prev) => prev.entries.some((item) => item.id === entry.id) ? prev : ({
           ...prev,
           entries: [payment, ...prev.entries],

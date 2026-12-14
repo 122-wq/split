@@ -523,7 +523,7 @@ struct EntryRow: View {
     private var focusIsMe: Bool { perspective.map { $0.isUser(currentUserID) } ?? true }
     private func name(_ id: String) -> String {
         if let person = group.members.first(where: { $0.id == id }) {
-            return person.userID == currentUserID ? "You" : person.name
+            return person.isUser(currentUserID) ? "You" : person.name
         }
         return "Someone"
     }
@@ -577,7 +577,7 @@ struct EntryRow: View {
     private var metaLine: some View {
         let who = entry.isSettlement ? "\(name(entry.paidBy)) paid \(entry.splits.first.map { name($0.memberID) } ?? "someone")"
             : entry.isRefund ? (entry.refundOf == nil ? "Credit from \(name(entry.paidBy))" : "Refund to \(name(entry.paidBy))")
-            : "\(name(entry.paidBy)) paid"
+            : "\(entry.payerSummary(name: name)) paid"
         var parts = [who]
         if let paymentStatus = entry.paymentReceiptStatus { parts.append(paymentStatus) }
         if showDate { parts.append(LedgerDate.short(entry.createdAt)) }
@@ -665,7 +665,8 @@ struct EntryRow: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
         } else if entry.isSpending {
-            Text("not involved").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+            let involved = focusMember.map { MemberPerspective.involves(entry, memberID: $0.id) } ?? false
+            Text(involved ? "Even" : "Not involved").font(.caption2).foregroundStyle(.secondary)
         }
     }
 

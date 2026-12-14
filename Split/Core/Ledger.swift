@@ -37,6 +37,7 @@ struct ExpenseGroup: Codable, Identifiable, Equatable {
     var tripRates: [String: Int64]?
     var categories: [GroupCategory]?
     var canDelete: Bool?
+    var isCreator: Bool?
     var symbol: String { kind == "trip" ? "airplane" : kind == "home" ? "house.fill" : "person.2.fill" }
     var isFriend: Bool { kind == "friend" }
 
@@ -70,6 +71,7 @@ extension ExpenseGroup {
         tripRates = try values.decodeIfPresent([String: Int64].self, forKey: .tripRates)
         categories = try values.decodeIfPresent([GroupCategory].self, forKey: .categories)
         canDelete = try values.decodeIfPresent(Bool.self, forKey: .canDelete)
+        isCreator = try values.decodeIfPresent(Bool.self, forKey: .isCreator)
         let storedKind = try values.decodeIfPresent(String.self, forKey: .kind)
         kind = if let storedKind, !storedKind.isEmpty { storedKind }
             else { startDate != nil || endDate != nil ? "trip" : "home" }
@@ -156,8 +158,8 @@ struct LedgerEntry: Codable, Identifiable, Equatable {
     var reporterMemberID: String? = nil
     var paymentReceiptStatus: String? {
         switch paymentStatus {
-        case "pending": "Awaiting receipt confirmation"
-        case "approved": "Receipt confirmed"
+        case "pending": "Awaiting approval"
+        case "approved": "Approved"
         default: nil
         }
     }
@@ -172,6 +174,11 @@ struct LedgerEntry: Codable, Identifiable, Equatable {
     var allPayers: [Payer] {
         if let payers, !payers.isEmpty { return payers }
         return [Payer(memberID: paidBy, amount: amount)]
+    }
+    func payerSummary(name: (String) -> String) -> String {
+        let names = allPayers.map { name($0.memberID) }
+        if names.count > 2 { return "\(names[0]) + \(names.count - 1) others" }
+        return names.formatted(.list(type: .and))
     }
     var isSettlement: Bool { kind == "settlement" }
     var isHandled: Bool { handled == true }

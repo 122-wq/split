@@ -2,11 +2,11 @@ import type { Entry, HandledAmount } from "../../worker/src/ledger";
 import { instantText, paymentStamp } from "./dates";
 import { expenseTripPhase, tripPhaseLabels } from "../../worker/src/tripPhases";
 import { Picker } from "./picker";
-import { nightRate } from "../../worker/src/ledger";
+import { EntryPeople } from "./entryPeople";
 import { DisputeControls } from "./disputes";
 import { PaymentOptions } from "./paymentMethods";
 import { useHomeMoney } from "./homeMoney";
-import { PendingPayments } from "./settlements";
+import { paymentRole, PendingPayments } from "./settlements";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { GroupAnalytics } from "./analyticsView";
@@ -22,12 +22,9 @@ import {
   paymentBalance,
   validatePayment,
   entryItems,
-  entryPayers,
   memberName,
-  memberPath,
   minor,
   money,
-  moneyCompact,
   settlementEntry,
   shortDate,
   tripRangeText,
@@ -41,7 +38,7 @@ import { CurrencySelect, RateField } from "./fxui";
 import { MoneyFlowGraph } from "./moneyFlowGraph";
 import { transferID } from "./moneyFlowLayout";
 import { ReceiptsHub } from "./receiptsHub";
-import { Avatar, AvatarStack, CategoryIcon } from "./ui";
+import { AvatarStack } from "./ui";
 
 import { GroupLedger } from "./groupLedger";
 import { GroupOverview } from "./groupOverview";
@@ -108,7 +105,6 @@ function ExpenseDrawer({
     };
   }, [request, entry.id]);
 
-  const payers = entryPayers(entry);
   const canManageHandled = entry.kind === "expense" && !entry.combinedCount &&
     g.members.some((person) => person.userID === user && !person.removed);
 
@@ -193,6 +189,7 @@ function ExpenseDrawer({
         {phase && phase !== "during" && <span className="tag">{tripPhaseLabels[phase]}</span>}
         {refund && <span className="tag tag-refund">{entry.refundOf ? "Refund" : "Credit"}</span>}
         {entry.pending && <span className="tag tag-pending">Pending</span>}
+        {entry.paymentStatus === "approved" && <span className="tag tag-pos">Approved</span>}
         {original && <button type="button" className="ledger-refund-of" onClick={() => onInspect(original.id)}>Refund of {original.title}</button>}
         {refund && entry.refundOf && !original && <span className="muted" style={{ fontSize: 12 }}>Original expense deleted</span>}
       </div>
@@ -216,7 +213,7 @@ function ExpenseDrawer({
           ) : null}
           {/* Amount & FX summary */}
           <div className="card card-pad" style={{ background: "var(--bg)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
               <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: "-0.03em" }} className={"num" + (refund ? " pos" : "")}>
                 {refund ? homeMoney.entry(entry).replace(/^(≈ )?/, "$1−") : homeMoney.entry(entry)}
               </div>
@@ -327,7 +324,7 @@ function ExpenseDrawer({
             </div>
           )}
 
-          <div className="card card-pad">
+          {entry.bill && <div className="card card-pad">
             <strong>Items</strong>
             {entryItems(entry).map((item) => (
               <div key={item.id} className="expense-item-line">
@@ -340,7 +337,7 @@ function ExpenseDrawer({
                 <b className="num">{money(item.gross, entry.currency)}</b>
               </div>
             ))}
-          </div>
+          </div>}
 
           {/* Receipt callout */}
           {(entry.bill || (entry.receiptIDs && entry.receiptIDs.length > 0)) && (
@@ -373,52 +370,8 @@ function ExpenseDrawer({
 
           <HandledProgress entry={entry} group={g} />
 
-          {/* Paid by */}
-          <div>
-            <h4 className="drawer-section-title">
-              {refund ? "Received by" : entry.kind === "settlement" ? "Paid by" : payers.length > 1 ? "Paid by (Multiple payers)" : "Paid by"}
-            </h4>
-            <div className="panel">
-              {payers.map((p) => {
-                const m = g.members.find((x) => x.id === p.memberID);
-                return (
-                  <Link className="row" key={p.memberID} to={memberPath(g, p.memberID)} onClick={onClose}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
-                      <Avatar name={m?.name ?? "?"} avatarURL={m?.avatarURL} size={26} />
-                      <strong className="drawer-row-name">{m?.name ?? "Member"}</strong>
-                    </span>
-                    <b className="num" style={{ color: "var(--ink)" }}>{homeMoney.portion(entry, p.memberID, true)}</b>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Split with */}
-          <div>
-            <h4 className="drawer-section-title">
-              {refund ? "Credited to" : entry.kind === "settlement" ? "Paid to" : entry.splits.some(s => s.nights !== undefined) ? "Split by nights" : `Split with (${entry.splitMode})`}
-            </h4>
-            {entry.spread && <p className="muted">First day {entry.spread.start} · End date {entry.spread.end} (excluded)</p>}
-            <div className="panel">
-              {entry.splits.map((s) => {
-                const m = g.members.find((x) => x.id === s.memberID);
-                return (
-                  <Link className="row" key={s.memberID} to={memberPath(g, s.memberID)} onClick={onClose}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
-                      <Avatar name={m?.name ?? "?"} avatarURL={m?.avatarURL} size={26} />
-                      <strong className="drawer-row-name">{m?.name ?? "Member"}</strong>
-                    </span>
-                    <span style={{ textAlign: "right" }}>
-                      {s.stay && <small className="muted">{s.stay.start} to {s.stay.end}<br /></small>}
-                      {s.nights !== undefined && <small className="muted">{s.nights} × {moneyCompact(nightRate(entry), entry.currency)}/night<br /></small>}
-                      <b className="num" style={{ color: "var(--ink)" }}>{homeMoney.portion(entry, s.memberID)}</b>
-                    </span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
+          <EntryPeople g={g} entry={entry} onClose={onClose} />
+          {entry.paymentStatus === "pending" && <PendingPayments group={g} paymentID={entry.id} onReverse={onClose} />}
 
           {/* Recurring schedule for ordinary fixed-currency expenses */}
           {entry.editable && entry.kind === "expense" && !entry.bill && !entry.exchange && !entry.spread && (
@@ -569,7 +522,7 @@ function SettlePaymentForm({
   }
 
   return (
-    <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+    <div className="payment-form">
       <Form
         label="Report payment"
         submit={async () => {
@@ -595,7 +548,7 @@ function SettlePaymentForm({
           onDone();
         }}
       >
-        <p className="muted">Report a payment that already happened. It counts toward balances immediately. The recipient can confirm receipt or deny it.</p>
+        <p className="muted">Only report money already paid. Balances update immediately. The recipient or group creator can approve or reverse the payment.</p>
         {!suggestedFrom && (
           <div className="form-row">
             <label className="field">
@@ -726,6 +679,8 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
     [g.currency, converted],
   );
   const suggestions = useMemo(() => groupSuggestedTransfers(g, entries), [g, entries]);
+  const reviewCount = (data.settlementRequests ?? []).filter(e => e.groupID === g.id && paymentRole(g, e, user)).length;
+  const recorded = entries.filter(e => e.kind === "settlement" && e.paymentStatus !== "pending");
   const visibleSuggestions = perspective
     ? suggestions.filter((t) => t.from === perspective.id || t.to === perspective.id)
     : suggestions;
@@ -787,6 +742,7 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
 
   const range = g.kind === "trip" ? tripRangeText(g.startDate, g.endDate) : "";
   const activeMembers = g.members.filter((m) => !m.removed);
+  const canReport = me && !me.removed && activeMembers.length >= 2;
 
   return (
     <>
@@ -834,7 +790,9 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
             {tabNames[id]}
             {id === "transactions" && <span className="ws-tab-badge">{entries.length}</span>}
             {id === "receipts" && openReceiptsCount > 0 && <span className="ws-tab-badge warn">{openReceiptsCount} open</span>}
-            {id === "settle" && suggestions.length > 0 && <span className="ws-tab-badge">{suggestions.length}</span>}
+            {id === "settle" && (reviewCount > 0
+              ? <span className="ws-tab-badge warn">{reviewCount} to review</span>
+              : suggestions.length > 0 && <span className="ws-tab-badge">{suggestions.length}</span>)}
           </Link>)}
         </nav>
         <div className="group-section-picker"><Picker label="Group section" value={tab}
@@ -922,26 +880,32 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
       {/* TAB 4: SETTLE UP & MONEY FLOW GRAPH */}
       {tab === "settle" && (
         <div className="form-stack" style={{ gap: 20 }}>
+          <header className="workspace-section-head">
+            <h2>Settle up</h2>
+            <div className="head-actions">
+              <Link className="btn btn-sm btn-ghost" to={`/g/${g.id}?${tabParams("activity", {type:"settlement"})}`}>Payment history</Link>
+              {canReport && (
+                <button type="button" className="btn btn-sm btn-primary" aria-expanded={settlingKey === "report"}
+                  onClick={() => setSettlingKey(settlingKey === "report" ? null : "report")}>
+                  {settlingKey === "report" ? "Close payment form" : "Report a payment"}
+                </button>
+              )}
+            </div>
+          </header>
+          {settlingKey === "report" && canReport && <section className="card card-pad">
+            <SettlePaymentForm g={g} currency={g.currency} converted={converted} onDone={() => setSettlingKey(null)} />
+          </section>}
           <PendingPayments group={g} />
-          {me && !me.removed && g.members.filter((m) => !m.removed).length >= 2 && (
-            <section className="card card-pad">
-              <button type="button" className="btn btn-primary" aria-expanded={settlingKey === "report"}
-                onClick={() => setSettlingKey(settlingKey === "report" ? null : "report")}>
-                {settlingKey === "report" ? "Close payment form" : "Report a payment"}
-              </button>
-              {settlingKey === "report" && <SettlePaymentForm g={g} currency={g.currency}
-                converted={converted} onDone={() => setSettlingKey(null)} />}
-            </section>
-          )}
           {codes.map((currency) => {
             const transfers = suggestions.filter((transfer) => transfer.currency === currency);
+            const payments = recorded.filter(e => (e.exchange?.target ?? e.currency) === currency);
             const pendingHere = pendingView(converted, currency);
             const pendingRaw = entries.filter((e) => pendingHere.pending.some((p) => p.id === e.id));
             return (
               <div key={g.id + ":" + currency} className="form-stack" style={{ gap: 14 }}>
               <PendingSummary g={g} pending={pendingRaw} withPending={pendingHere.withPending}
                 confirmedOnly={pendingHere.confirmedOnly} currency={currency} me={me?.id} />
-              <div className="grid-sidebar-r">
+              <div className="grid-sidebar-r settlement-layout">
                 <MoneyFlowGraph
                   g={g} entries={entries} currency={currency} suggested={transfers}
                   focus={flowFocus?.groupID === g.id && flowFocus.currency === currency ? flowFocus : undefined}
@@ -949,7 +913,7 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
 
                 <div className="card">
                   <div className="card-head suggested-heading">
-                    <h3>Suggested Payments · {currency}</h3>
+                    <h3>Suggested payments · {currency}</h3>
                     <span className="muted" style={{ fontSize: 12 }}>
                       {transfers.length} transfer{transfers.length === 1 ? "" : "s"}
                     </span>
@@ -969,9 +933,9 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
                         return (
                           <div key={key} className="suggested-payment">
                             <div className="suggested-route">
-                              <strong>{memberName(g, t.from)}</strong> → <strong>{memberName(g, t.to)}</strong>
+                              <span><strong>{memberName(g, t.from)}</strong> owes <strong>{memberName(g, t.to)}</strong></span>
+                              <strong className="suggested-amount num">{money(t.amount, currency)}</strong>
                             </div>
-                            <div className="suggested-amount num">{money(t.amount, currency)}</div>
                             {pendingHere.pending.length > 0 && (() => {
                               const firm = groupConfirmed(pendingHere.confirmedOnly, t.from, t.to);
                               return <div className="muted suggested-estimate">Includes pending · confirmed only {firm ? `up to ${money(firm, currency)}` : "nothing owed"}</div>;
@@ -1019,41 +983,28 @@ function Workspace({ g, expenseID }: { g: Group; expenseID?: string }) {
                     </div>
                   )}
                 </div>
+                {payments.length > 0 && <section className="card recorded-payments">
+                  <div className="card-head"><h3>Recorded payments · {currency}</h3></div>
+                  <div className="bounded-list">
+                    {payments.map(payment => (
+                      <button type="button" className="row recorded-payment" key={payment.id} onClick={() => setInspectID(payment.id)}>
+                        <span>
+                          <strong>{memberName(g, payment.paidBy)} paid {memberName(g, payment.splits[0].memberID)}</strong>
+                          <small className="muted">{dateText(payment.createdAt)}{payment.paymentStatus === "approved" && " · Approved"}</small>
+                        </span>
+                        <span className="num">
+                          <strong>{money(settlementEntry(payment).amount, currency)}</strong>
+                          {payment.currency !== currency && <small className="muted">Sent {money(payment.amount, payment.currency)}</small>}
+                          {currency !== homeMoney.home && payment.currency !== homeMoney.home && <small className="muted">{homeMoney.entry(payment)}</small>}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>}
               </div>
               </div>
             );
           })}
-
-
-          {/* Recorded Settlement History */}
-          {entries.some((e) => e.kind === "settlement") && (
-            <div className="card">
-              <div className="card-head">
-                <h3>Recorded Payments</h3>
-              </div>
-              <div className="bounded-list">
-              {entries
-                .filter((e) => e.kind === "settlement")
-                .map((e) => (
-                  <div className="row" key={e.id}>
-                    <div>
-                      <strong>
-                        {memberName(g, e.paidBy)} → {memberName(g, e.splits[0]?.memberID ?? "")}
-                      </strong>
-                      <div className="muted" style={{ fontSize: 12 }}>{dateText(e.createdAt)}
-                        {e.paymentStatus === "pending" && " · Awaiting receipt confirmation"}
-                        {e.paymentStatus === "approved" && " · Receipt confirmed"}
-                      </div>
-                    </div>
-                    <div style={{ textAlign: "right" }}>
-                      <b className="num pos">{homeMoney.entry(e)}</b>
-                      {e.currency !== homeMoney.home && <div className="muted">Sent {money(e.amount, e.currency)}</div>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
